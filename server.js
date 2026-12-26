@@ -1,3 +1,54 @@
+require("dotenv").config();
+const http = require("http");
+const path = require("path");
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const { Pool } = require("pg");
+const { GoogleGenAI } = require("@google/genai");
+
+const PORT = process.env.PORT || 3000;
+const DATABASE_URL = process.env.DATABASE_URL;
+const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+
+if (!DATABASE_URL) {
+  console.error("Missing DATABASE_URL environment variable.");
+  process.exit(1);
+}
+
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl:
+    process.env.NODE_ENV === "production" || DATABASE_URL.includes("neon.tech") || DATABASE_URL.includes("sslmode=require")
+      ? { rejectUnauthorized: false }
+      : false,
+});
+
+const ai = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+
+const app = express();
+const server = http.createServer(app);
+
+app.use(express.json());
+app.use(express.static(path.join(__dirname, "public")));
+
+const inningsSummaries = new Map();
+const sseClientsByMatch = new Map();
+
+function broadcast(matchId, payload) {
+  const clients = sseClientsByMatch.get(matchId);
+  if (!clients || clients.size === 0) return;
+  const data = `data: ${JSON.stringify(payload)}\n\n`;
+  for (const res of clients) {
+    try {
+      res.write(data);
+    } catch {
+      clients.delete(res);
+    }
+  }
+}
+
 async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -260,6 +311,33 @@ async function recordBall(matchId, rawBall) {
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
+app.get("/api/matches/:id/stream", async (req, res) => {
+  const matchId = req.params.id;
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  if (!sseClientsByMatch.has(matchId)) sseClientsByMatch.set(matchId, new Set());
+  const clients = sseClientsByMatch.get(matchId);
+  clients.add(res);
+
+  res.write(`data: ${JSON.stringify({ type: "connected", matchId })}\n\n`);
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(keepAlive);
+    }
+  }, 25000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    clients.delete(res);
+  });
+});
+
 app.post("/api/auth/signup", async (req, res) => {
   const { email, password, name } = req.body || {};
   if (!email || !password || !name) return res.status(400).json({ error: "email, password, name required" });
@@ -447,3 +525,21 @@ async function simulateNextBall(matchId) {
     simBusy = false;
   }
 }
+
+app.use((_req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+async function start() {
+  try {
+    await initDb();
+    server.listen(PORT, () => {
+      console.log(`Krikbuzz Live listening on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  }
+}
+
+start();
