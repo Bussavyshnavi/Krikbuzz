@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#111c33" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Krikbuzz Live</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0b1220; color: #f1f5f9; }
+    header { background: #111c33; padding: 14px 16px; position: sticky; top: 0; border-bottom: 1px solid #1e293b; z-index: 10; }
+    .score { font-size: 28px; font-weight: 800; }
+    .meta { color: #94a3b8; font-size: 13px; }
+    main { max-width: 720px; margin: 0 auto; padding: 14px; display: grid; gap: 14px; }
+    .card { background: #111c33; border: 1px solid #1e293b; border-radius: 12px; padding: 14px; }
+    h2 { margin: 0 0 10px; font-size: 16px; }
+    input, select, button { padding: 9px 11px; border-radius: 8px; border: 1px solid #334155; background: #0b1220; color: #fff; }
+    button { background: #16a34a; border: none; font-weight: 700; cursor: pointer; }
+    button.sec { background: #334155; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .ball { padding: 8px 10px; border-bottom: 1px solid #1e293b; font-size: 14px; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; background: #1e293b; font-size: 12px; margin-right: 6px; }
+    .err { color: #f87171; font-size: 13px; margin-top: 6px; }
+    .ok { color: #4ade80; font-size: 13px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <header aria-live="polite">
+    <div class="meta" id="matchTitle">Loading Krikbuzz Demo...</div>
+    <div class="score" id="scoreLine">0/0 (0.0)</div>
+    <div class="meta" id="rrLine">CRR: 0.00 | Connecting...</div>
+  </header>
+
+  <main>
+    <section class="card" aria-label="Account and alerts">
+      <h2>Auth & Alerts</h2>
+      <div class="row">
+        <input id="authName" placeholder="Name (signup)" />
+        <input id="authEmail" placeholder="Email" />
+        <input id="authPass" type="password" placeholder="Password" />
+        <button id="signupBtn" type="button">Sign Up</button>
+        <button id="loginBtn" type="button">Log In</button>
+        <button id="alertBtn" type="button" class="sec">Enable Wicket Alerts</button>
+        <button id="simBtn" type="button" class="sec" style="display:none">Simulate Ball (Admin)</button>
+      </div>
+      <div id="authStatus" class="meta">Not logged in</div>
+    </section>
+
+    <section class="card" id="summaryCard" style="display:none" aria-label="Innings Summary">
+      <h2>AI Innings Summary</h2>
+      <div id="summaryText"></div>
+      <ul id="summaryHighlights"></ul>
+    </section>
+
+    <section class="card" aria-label="Over Prediction">
+      <h2>Predict Next Over Runs</h2>
+      <div class="row">
+        <input id="predOver" type="number" min="1" value="1" style="width:80px" />
+        <select id="predBucket">
+          <option value="0-5">0-5</option>
+          <option value="6-10">6-10</option>
+          <option value="11+">11+</option>
+        </select>
+        <button id="predBtn" type="button">Lock Prediction</button>
+      </div>
+      <div id="predMsg" class="meta"></div>
+      <h2 style="margin-top:12px">Leaderboard</h2>
+      <div id="leaderboard" class="meta">Loading leaderboard...</div>
+    </section>
+
+    <section class="card" aria-label="Ask the match">
+      <h2>Ask the Match (AI)</h2>
+      <div class="row">
+        <input id="askInput" placeholder="e.g. Who is the top scorer?" style="flex:1" />
+        <button id="voiceBtn" type="button" class="sec" aria-label="Voice ask">Mic</button>
+        <button id="askBtn" type="button">Ask</button>
+      </div>
+      <div id="askAnswer" class="ok" style="margin-top:8px"></div>
+    </section>
+
+    <section class="card" aria-label="Fan Chat">
+      <h2>Fan Chat</h2>
+      <div id="chatBox" style="max-height:180px;overflow:auto;margin-bottom:8px">Loading chat...</div>
+      <div class="row">
+        <input id="chatInput" placeholder="Say something..." style="flex:1" />
+        <button id="chatBtn" type="button">Send</button>
+      </div>
+      <div id="chatErr" class="err"></div>
+    </section>
+
+    <section class="card" aria-label="Ball by ball feed">
+      <h2>Ball-by-Ball Feed</h2>
+      <div id="feed" aria-live="polite">Loading balls...</div>
+    </section>
+  </main>
+
+  <script>
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    const matchId = "demo";
+    let token = localStorage.getItem("kb_token") || "";
+    let role = localStorage.getItem("kb_role") || "";
+    let lastSeq = Number(localStorage.getItem("kb_last_seq") || "0");
+    let wsConnected = false;
+    const seenSeqs = new Set();
+
+    function updateRoleUi() {
+      document.getElementById("simBtn").style.display = role === "admin" ? "inline-block" : "none";
+    }
+
+    function renderSummary(s) {
+      if (!s) return;
+      document.getElementById("summaryCard").style.display = "block";
+      document.getElementById("summaryText").textContent = s.summary || "";
+      document.getElementById("summaryHighlights").innerHTML = (s.highlights || []).map((h) => `<li>${h}</li>`).join("");
+    }
+
+    function renderScore(sc) {
+      if (!sc) return;
+      document.getElementById("scoreLine").textContent = `${sc.runs}/${sc.wickets} (${sc.overs})`;
+      document.getElementById("rrLine").textContent = `Inn ${sc.innings} | CRR: ${sc.runRate} | Seq: ${sc.lastSeq}${wsConnected ? " | Live WS" : ""}`;
+      document.getElementById("predOver").value = Math.floor(sc.legalBalls / 6) + 1;
+    }
+
+    function addOrUpdateBall(b) {
+      if (!b || !b.seq) return;
+      lastSeq = Math.max(lastSeq, b.seq);
+      localStorage.setItem("kb_last_seq", String(lastSeq));
+      const feed = document.getElementById("feed");
+      if (feed.textContent === "Loading balls..." || feed.textContent === "No balls yet.") feed.innerHTML = "";
+      let el = document.getElementById(`ball-${b.seq}`);
+      if (!el) {
+        if (seenSeqs.has(b.seq)) return;
+        seenSeqs.add(b.seq);
+        el = document.createElement("div");
+        el.className = "ball";
+        el.id = `ball-${b.seq}`;
+        feed.prepend(el);
+        if (b.is_wicket && Notification.permission === "granted") {
+          new Notification("WICKET!", { body: `${b.bowler} got ${b.batsman} out at ${b.over_num}.${b.ball_in_over}` });
+        }
+      }
+      el.innerHTML = `<span class="pill">#${b.seq}</span><b>${b.over_num}.${b.ball_in_over}</b> ${b.bowler} to ${b.batsman}: <b>${b.event_type.toUpperCase()}</b> (${b.runs + b.extras} runs) — <span class="meta">${b.commentary || ""}</span>`;
+    }
+
+    async function loadInitial() {
+      updateRoleUi();
+      try {
+        const mRes = await fetch("/api/matches");
+        const mData = await mRes.json();
+        const match = mData.matches?.[0];
+        if (match) {
+          document.getElementById("matchTitle").textContent = match.title;
+          renderScore(match.scorecard);
+          if (match.innings_summary) renderSummary(match.innings_summary);
+        }
+        const bRes = await fetch(`/api/matches/${matchId}/balls?since=0`);
+        const bData = await bRes.json();
+        if (!bData.balls?.length) document.getElementById("feed").textContent = "No balls yet.";
+        (bData.balls || []).forEach(addOrUpdateBall);
+      } catch {
+        document.getElementById("feed").textContent = "Offline — showing cached scorecard if available.";
+      }
+      await loadLeaderboard();
+      await loadChat();
+      connectWs();
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws?matchId=${matchId}&since=${lastSeq}`);
+      ws.onopen = () => { wsConnected = true; };
+      ws.onmessage = (ev) => {
+        const data = JSON.parse(ev.data);
+        if (data.type === "ball") {
+          addOrUpdateBall(data.ball);
+          if (data.scorecard) renderScore(data.scorecard);
+          loadLeaderboard();
+        } else if (data.type === "commentary") {
+          const meta = document.querySelector(`#ball-${data.seq} .meta`);
+          if (meta) meta.textContent = data.commentary;
+        } else if (data.type === "innings_summary") {
+          renderSummary(data);
+        } else if (data.type === "chat") {
+          appendChat(data.message);
+        }
+      };
+      ws.onclose = () => { wsConnected = false; setTimeout(connectWs, 2000); };
+    }
+
+    async function loadLeaderboard() {
+      const r = await fetch(`/api/matches/${matchId}/leaderboard`);
+      const d = await r.json();
+      const list = d.leaderboard || [];
+      document.getElementById("leaderboard").innerHTML = list.length
+        ? list.map((u, i) => `${i + 1}. <b>${u.name}</b> — ${u.points} pts`).join("<br>")
+        : "No predictions yet.";
+    }
+
+    function appendChat(m) {
+      const box = document.getElementById("chatBox");
+      if (box.textContent === "Loading chat..." || box.textContent === "No messages yet.") box.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "ball";
+      div.innerHTML = `<b>${m.user_name}:</b> ${m.text}`;
+      box.appendChild(div);
+      box.scrollTop = 999999;
+    }
+
+    async function loadChat() {
+      const r = await fetch(`/api/matches/${matchId}/chat`);
+      const d = await r.json();
+      if (!d.messages?.length) { document.getElementById("chatBox").textContent = "No messages yet."; return; }
+      document.getElementById("chatBox").innerHTML = "";
+      d.messages.forEach(appendChat);
+    }
+
+    async function auth(path) {
+      const body = {
+        name: document.getElementById("authName").value || "Fan",
+        email: document.getElementById("authEmail").value,
+        password: document.getElementById("authPass").value,
+      };
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await r.json();
+      if (!r.ok) { document.getElementById("authStatus").textContent = d.error || "Auth failed"; return; }
+      token = d.token; role = d.user.role;
+      localStorage.setItem("kb_token", token); localStorage.setItem("kb_role", role);
+      updateRoleUi();
+      document.getElementById("authStatus").textContent = `Logged in as ${d.user.name} (${d.user.role})`;
+    }
+
+    document.getElementById("signupBtn").onclick = () => auth("/api/auth/signup");
+    document.getElementById("loginBtn").onclick = () => auth("/api/auth/login");
+    document.getElementById("alertBtn").onclick = () => Notification.requestPermission();
+    document.getElementById("simBtn").onclick = () => fetch(`/api/matches/${matchId}/simulate`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+
+    document.getElementById("predBtn").onclick = async () => {
+      const r = await fetch(`/api/matches/${matchId}/predictions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ innings: 1, over: Number(document.getElementById("predOver").value), bucket: document.getElementById("predBucket").value }),
+      });
+      const d = await r.json();
+      document.getElementById("predMsg").textContent = r.ok ? "Prediction locked!" : (d.error || "Failed");
+      loadLeaderboard();
+    };
+
+    document.getElementById("askBtn").onclick = async () => {
+      document.getElementById("askAnswer").textContent = "Thinking...";
+      const r = await fetch(`/api/matches/${matchId}/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: document.getElementById("askInput").value }),
+      });
+      const d = await r.json();
+      document.getElementById("askAnswer").textContent = d.answer || d.error || "";
+    };
+
+    document.getElementById("voiceBtn").onclick = () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return alert("Voice recognition not supported in this browser.");
+      const rec = new SR();
+      rec.onresult = (e) => {
+        document.getElementById("askInput").value = e.results[0][0].transcript;
+        document.getElementById("askBtn").click();
+      };
+      rec.start();
+    };
+
+    document.getElementById("chatBtn").onclick = async () => {
+      document.getElementById("chatErr").textContent = "";
+      const r = await fetch(`/api/matches/${matchId}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ text: document.getElementById("chatInput").value }),
+      });
+      const d = await r.json();
+      if (!r.ok) document.getElementById("chatErr").textContent = d.error || "Blocked";
+      else document.getElementById("chatInput").value = "";
+    };
+
+    loadInitial();
+  </script>
+</body>
+</html>
