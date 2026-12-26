@@ -17,33 +17,39 @@
     input, select, button { padding: 9px 11px; border-radius: 8px; border: 1px solid #334155; background: #0b1220; color: #fff; }
     button { background: #16a34a; border: none; font-weight: 700; cursor: pointer; }
     button.sec { background: #334155; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button.active-tab { background: #2563eb; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .ball { padding: 8px 10px; border-bottom: 1px solid #1e293b; font-size: 14px; }
     .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; background: #1e293b; font-size: 12px; margin-right: 6px; }
     .err { color: #f87171; font-size: 13px; margin-top: 6px; }
     .ok { color: #4ade80; font-size: 13px; margin-top: 6px; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+    .modal-backdrop.open { display: flex; }
+    .modal-card { width: 100%; max-width: 420px; background: #111c33; border: 1px solid #334155; border-radius: 12px; padding: 18px; display: grid; gap: 10px; }
+    .modal-card input { width: 100%; box-sizing: border-box; }
   </style>
 </head>
 <body>
   <header aria-live="polite">
-    <div class="meta" id="matchTitle">Loading Krikbuzz Demo...</div>
+    <div class="meta" id="matchTitle">Krikbuzz Live T20: India XI vs Australia XI</div>
     <div class="score" id="scoreLine">0/0 (0.0)</div>
-    <div class="meta" id="rrLine">CRR: 0.00 | Connecting...</div>
+    <div class="meta" id="rrLine">Inn 1 | CRR: 0.00 | Connecting...</div>
   </header>
 
   <main>
     <section class="card" aria-label="Account and alerts">
-      <h2>Auth & Alerts</h2>
-      <div class="row">
-        <input id="authName" placeholder="Name (signup)" />
-        <input id="authEmail" placeholder="Email" />
-        <input id="authPass" type="password" placeholder="Password" />
-        <button id="signupBtn" type="button">Sign Up</button>
-        <button id="loginBtn" type="button">Log In</button>
-        <button id="alertBtn" type="button" class="sec">Enable Wicket Alerts</button>
-        <button id="simBtn" type="button" class="sec" style="display:none">Simulate Ball (Admin)</button>
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <h2 style="margin:0">Alerts & Session</h2>
+          <div id="authStatus" class="meta">Not logged in</div>
+        </div>
+        <div class="row">
+          <button id="openAuthBtn" type="button">Log In / Sign Up</button>
+          <button id="logoutBtn" type="button" class="sec" style="display:none">Log Out</button>
+          <button id="alertBtn" type="button" class="sec">Enable Wicket Alerts</button>
+          <button id="simBtn" type="button" class="sec" style="display:none">Simulate Ball (Admin)</button>
+        </div>
       </div>
-      <div id="authStatus" class="meta">Not logged in</div>
     </section>
 
     <section class="card" id="summaryCard" style="display:none" aria-label="Innings Summary">
@@ -55,7 +61,7 @@
     <section class="card" aria-label="Over Prediction">
       <h2>Predict Next Over Runs</h2>
       <div class="row">
-        <input id="predOver" type="number" min="1" value="1" style="width:80px" />
+        <input id="predOver" type="number" min="1" max="20" value="1" style="width:80px" />
         <select id="predBucket">
           <option value="0-5">0-5</option>
           <option value="6-10">6-10</option>
@@ -71,7 +77,7 @@
     <section class="card" aria-label="Ask the match">
       <h2>Ask the Match (AI)</h2>
       <div class="row">
-        <input id="askInput" placeholder="e.g. Who is the top scorer?" style="flex:1" />
+        <input id="askInput" placeholder="e.g. Which teams are playing and what is the live score?" style="flex:1" />
         <button id="voiceBtn" type="button" class="sec" aria-label="Voice ask">Mic</button>
         <button id="askBtn" type="button">Ask</button>
       </div>
@@ -94,17 +100,58 @@
     </section>
   </main>
 
+  <div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-card">
+      <div class="row" style="justify-content: space-between;">
+        <h2 id="authModalTitle" style="margin:0">Account Access</h2>
+        <button id="closeAuthBtn" type="button" class="sec">X</button>
+      </div>
+      <div class="row">
+        <button id="tabLoginBtn" type="button" class="active-tab">Log In</button>
+        <button id="tabSignupBtn" type="button" class="sec">Sign Up</button>
+      </div>
+      <input id="authName" placeholder="Name (for Sign Up)" style="display:none" />
+      <input id="authEmail" type="email" placeholder="Email (use admin@... for Admin)" />
+      <input id="authPass" type="password" placeholder="Password" />
+      <button id="submitAuthBtn" type="button">Log In</button>
+      <div id="modalAuthErr" class="err"></div>
+    </div>
+  </div>
+
   <script>
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
     const matchId = "demo";
     let token = localStorage.getItem("kb_token") || "";
     let role = localStorage.getItem("kb_role") || "";
+    let userName = localStorage.getItem("kb_user") || "";
+    let currentInnings = 1;
     let lastSeq = Number(localStorage.getItem("kb_last_seq") || "0");
     let wsConnected = false;
+    let authMode = "login";
     const seenSeqs = new Set();
 
     function updateRoleUi() {
       document.getElementById("simBtn").style.display = role === "admin" ? "inline-block" : "none";
+      document.getElementById("logoutBtn").style.display = token ? "inline-block" : "none";
+      document.getElementById("openAuthBtn").style.display = token ? "none" : "inline-block";
+      document.getElementById("authStatus").textContent = token
+        ? `Logged in as ${userName || "User"} (${role || "fan"})`
+        : "Not logged in";
+    }
+
+    function openAuthModal(mode = "login", errText = "") {
+      authMode = mode;
+      document.getElementById("authName").style.display = mode === "signup" ? "block" : "none";
+      document.getElementById("submitAuthBtn").textContent = mode === "signup" ? "Create Account" : "Log In";
+      document.getElementById("tabLoginBtn").className = mode === "login" ? "active-tab" : "sec";
+      document.getElementById("tabSignupBtn").className = mode === "signup" ? "active-tab" : "sec";
+      document.getElementById("modalAuthErr").textContent = errText;
+      document.getElementById("authModal").classList.add("open");
+    }
+
+    function closeAuthModal() {
+      document.getElementById("authModal").classList.remove("open");
+      document.getElementById("modalAuthErr").textContent = "";
     }
 
     function renderSummary(s) {
@@ -116,9 +163,10 @@
 
     function renderScore(sc) {
       if (!sc) return;
+      currentInnings = sc.innings || 1;
       document.getElementById("scoreLine").textContent = `${sc.runs}/${sc.wickets} (${sc.overs})`;
-      document.getElementById("rrLine").textContent = `Inn ${sc.innings} | CRR: ${sc.runRate} | Seq: ${sc.lastSeq}${wsConnected ? " | Live WS" : ""}`;
-      document.getElementById("predOver").value = Math.floor(sc.legalBalls / 6) + 1;
+      document.getElementById("rrLine").textContent = `Inn ${currentInnings} | CRR: ${sc.runRate} | Seq: ${sc.lastSeq}${wsConnected ? " | Live WS" : ""}`;
+      document.getElementById("predOver").value = Math.min(20, Math.floor(sc.legalBalls / 6) + 1);
     }
 
     function addOrUpdateBall(b) {
@@ -136,10 +184,10 @@
         el.id = `ball-${b.seq}`;
         feed.prepend(el);
         if (b.is_wicket && Notification.permission === "granted") {
-          new Notification("WICKET!", { body: `${b.bowler} got ${b.batsman} out at ${b.over_num}.${b.ball_in_over}` });
+          new Notification("WICKET!", { body: `${b.bowler} got ${b.batsman} out at Inn ${b.innings} ${b.over_num}.${b.ball_in_over}` });
         }
       }
-      el.innerHTML = `<span class="pill">#${b.seq}</span><b>${b.over_num}.${b.ball_in_over}</b> ${b.bowler} to ${b.batsman}: <b>${b.event_type.toUpperCase()}</b> (${b.runs + b.extras} runs) — <span class="meta">${b.commentary || ""}</span>`;
+      el.innerHTML = `<span class="pill">#${b.seq}</span><b>Inn ${b.innings} · ${b.over_num}.${b.ball_in_over}</b> ${b.bowler} to ${b.batsman}: <b>${b.event_type.toUpperCase()}</b> (${b.runs + b.extras} runs) — <span class="meta">${b.commentary || ""}</span>`;
     }
 
     async function loadInitial() {
@@ -149,7 +197,7 @@
         const mData = await mRes.json();
         const match = mData.matches?.[0];
         if (match) {
-          document.getElementById("matchTitle").textContent = match.title;
+          document.getElementById("matchTitle").textContent = match.title.replace("Demo T20", "Live T20");
           renderScore(match.scorecard);
           if (match.innings_summary) renderSummary(match.innings_summary);
         }
@@ -171,7 +219,13 @@
       ws.onopen = () => { wsConnected = true; };
       ws.onmessage = (ev) => {
         const data = JSON.parse(ev.data);
-        if (data.type === "ball") {
+        if (data.type === "innings_reset") {
+          seenSeqs.clear();
+          lastSeq = 0;
+          localStorage.setItem("kb_last_seq", "0");
+          document.getElementById("feed").textContent = "No balls yet.";
+          if (data.scorecard) renderScore(data.scorecard);
+        } else if (data.type === "ball") {
           addOrUpdateBall(data.ball);
           if (data.scorecard) renderScore(data.scorecard);
           loadLeaderboard();
@@ -214,7 +268,21 @@
       d.messages.forEach(appendChat);
     }
 
-    async function auth(path) {
+    document.getElementById("openAuthBtn").onclick = () => openAuthModal("login");
+    document.getElementById("closeAuthBtn").onclick = closeAuthModal;
+    document.getElementById("tabLoginBtn").onclick = () => openAuthModal("login");
+    document.getElementById("tabSignupBtn").onclick = () => openAuthModal("signup");
+
+    document.getElementById("logoutBtn").onclick = () => {
+      token = ""; role = ""; userName = "";
+      localStorage.removeItem("kb_token");
+      localStorage.removeItem("kb_role");
+      localStorage.removeItem("kb_user");
+      updateRoleUi();
+    };
+
+    document.getElementById("submitAuthBtn").onclick = async () => {
+      const path = authMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
       const body = {
         name: document.getElementById("authName").value || "Fan",
         email: document.getElementById("authEmail").value,
@@ -222,23 +290,29 @@
       };
       const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json();
-      if (!r.ok) { document.getElementById("authStatus").textContent = d.error || "Auth failed"; return; }
-      token = d.token; role = d.user.role;
-      localStorage.setItem("kb_token", token); localStorage.setItem("kb_role", role);
+      if (!r.ok) {
+        document.getElementById("modalAuthErr").textContent = d.error || "Auth failed";
+        return;
+      }
+      token = d.token;
+      role = d.user.role;
+      userName = d.user.name;
+      localStorage.setItem("kb_token", token);
+      localStorage.setItem("kb_role", role);
+      localStorage.setItem("kb_user", userName);
       updateRoleUi();
-      document.getElementById("authStatus").textContent = `Logged in as ${d.user.name} (${d.user.role})`;
-    }
+      closeAuthModal();
+    };
 
-    document.getElementById("signupBtn").onclick = () => auth("/api/auth/signup");
-    document.getElementById("loginBtn").onclick = () => auth("/api/auth/login");
     document.getElementById("alertBtn").onclick = () => Notification.requestPermission();
     document.getElementById("simBtn").onclick = () => fetch(`/api/matches/${matchId}/simulate`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
 
     document.getElementById("predBtn").onclick = async () => {
+      if (!token) { openAuthModal("login", "Log in first to lock predictions."); return; }
       const r = await fetch(`/api/matches/${matchId}/predictions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ innings: 1, over: Number(document.getElementById("predOver").value), bucket: document.getElementById("predBucket").value }),
+        body: JSON.stringify({ innings: currentInnings, over: Number(document.getElementById("predOver").value), bucket: document.getElementById("predBucket").value }),
       });
       const d = await r.json();
       document.getElementById("predMsg").textContent = r.ok ? "Prediction locked!" : (d.error || "Failed");
@@ -269,12 +343,20 @@
 
     document.getElementById("chatBtn").onclick = async () => {
       document.getElementById("chatErr").textContent = "";
+      if (!token) {
+        openAuthModal("login", "Log in first to send chat messages.");
+        document.getElementById("chatErr").textContent = "Please log in to send chat messages.";
+        return;
+      }
       const r = await fetch(`/api/matches/${matchId}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ text: document.getElementById("chatInput").value }),
       });
       const d = await r.json();
+      if (r.status === 401) {
+        openAuthModal("login", "Session expired. Please log in again.");
+      }
       if (!r.ok) document.getElementById("chatErr").textContent = d.error || "Blocked";
       else document.getElementById("chatInput").value = "";
     };
